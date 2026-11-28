@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network Watchdog</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --ink: #e6edf3; --mut: #8b949e;
+    --info: #388bfd; --warn: #d29922; --crit: #f85149; --ok: #3fb950;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  header {
+    padding: 16px 20px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok);
+         box-shadow: 0 0 8px var(--ok); animation: pulse 2s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .mut { color: var(--mut); font-size: 13px; }
+  main { padding: 20px; max-width: 1100px; margin: 0 auto; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr));
+           gap: 12px; margin-bottom: 20px; }
+  .card { background: var(--panel); border: 1px solid var(--border);
+          border-radius: 10px; padding: 14px 16px; }
+  .card .n { font-size: 28px; font-weight: 700; font-family: var(--mono); }
+  .card .l { color: var(--mut); font-size: 12px; text-transform: uppercase;
+             letter-spacing: .04em; }
+  h2 { font-size: 14px; color: var(--mut); text-transform: uppercase;
+       letter-spacing: .05em; margin: 24px 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--mut); font-weight: 600; font-size: 12px; }
+  td.mono, .mono { font-family: var(--mono); font-size: 12.5px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px;
+          font-size: 11px; font-weight: 700; text-transform: uppercase; }
+  .info { background: rgba(56,139,253,.15); color: var(--info); }
+  .warning { background: rgba(210,153,34,.15); color: var(--warn); }
+  .critical { background: rgba(248,81,73,.15); color: var(--crit); }
+  .flash { animation: flash 1s ease-out; }
+  @keyframes flash { from { background: rgba(248,81,73,.25); } to { background: transparent; } }
+  .empty { color: var(--mut); padding: 16px 10px; font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="live"></span>
+  <h1>Network Watchdog</h1>
+  <span class="mut" id="status">connecting…</span>
+</header>
+
+<main>
+  <div class="stats">
+    <div class="card"><div class="n" id="s-devices">–</div><div class="l">Devices</div></div>
+    <div class="card"><div class="n" id="s-alerts">–</div><div class="l">Total alerts</div></div>
+    <div class="card"><div class="n" id="s-arp">–</div><div class="l">ARP spoof</div></div>
+    <div class="card"><div class="n" id="s-scan">–</div><div class="l">Port scans</div></div>
+    <div class="card"><div class="n" id="s-deauth">–</div><div class="l">Deauth</div></div>
+  </div>
+
+  <h2>Live alerts</h2>
+  <table>
+    <thead><tr><th>Time</th><th>Severity</th><th>Type</th><th>Source</th><th>Detail</th></tr></thead>
+    <tbody id="alerts"><tr><td colspan="5" class="empty">Waiting for events…</td></tr></tbody>
+  </table>
+
+  <h2>Devices seen</h2>
+  <table>
+    <thead><tr><th>IP</th><th>MAC</th><th>Vendor</th><th>Last seen</th></tr></thead>
+    <tbody id="devices"><tr><td colspan="4" class="empty">No devices yet…</td></tr></tbody>
+  </table>
+</main>
+
+<script>
+const KIND = { arp_spoof:"ARP spoof", new_device:"New device",
+               port_scan:"Port scan", deauth:"Deauth flood" };
+let lastId = 0;
+let seen = 0;
+
+function timeStr(ts){ return new Date(ts*1000).toLocaleTimeString(); }
+function ago(ts){
+  const s = Math.max(0, Math.floor(Date.now()/1000 - ts));
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.floor(s/60) + "m ago";
+  return Math.floor(s/3600) + "h ago";
+}
+
+async function poll(){
+  try {
+    const [stats, devices, alerts] = await Promise.all([
+      fetch("/api/stats").then(r=>r.json()),
+      fetch("/api/devices").then(r=>r.json()),
+      fetch("/api/alerts?since_id="+lastId).then(r=>r.json()),
+    ]);
+    document.getElementById("status").textContent = "live — polling every 2s";
+
+    // stats
+    document.getElementById("s-devices").textContent = stats.devices;
+    document.getElementById("s-alerts").textContent  = stats.alerts;
+    document.getElementById("s-arp").textContent     = (stats.by_kind.arp_spoof||0);
+    document.getElementById("s-scan").textContent    = (stats.by_kind.port_scan||0);
+    document.getElementById("s-deauth").textContent  = (stats.by_kind.deauth||0);
+
+    // new alerts (API returns newest first; prepend so newest stays on top)
+    if (alerts.length){
+      const body = document.getElementById("alerts");
+      if (seen === 0) body.innerHTML = "";
+      // iterate oldest->newest of this batch so prepend keeps global order
+      alerts.slice().reverse().forEach(a => {
+        if (a.id > lastId) lastId = a.id;
+        const tr = document.createElement("tr");
+        tr.className = "flash";
+        tr.innerHTML =
+          `<td class="mono">${timeStr(a.ts)}</td>`+
+          `<td><span class="pill ${a.severity}">${a.severity}</span></td>`+
+          `<td>${KIND[a.kind]||a.kind}</td>`+
+          `<td class="mono">${a.source||""}</td>`+
+          `<td>${a.message}</td>`;
+        body.prepend(tr);
+        seen++;
+      });
+    }
+
+    // devices
+    const dbody = document.getElementById("devices");
+    if (devices.length){
+      dbody.innerHTML = devices.map(d =>
+        `<tr><td class="mono">${d.ip||"?"}</td>`+
+        `<td class="mono">${d.mac}</td>`+
+        `<td>${d.vendor||"—"}</td>`+
+        `<td class="mut">${ago(d.last_seen)}</td></tr>`).join("");
+    }
+  } catch(e){
+    document.getElementById("status").textContent = "backend unreachable — retrying…";
+  }
+}
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>

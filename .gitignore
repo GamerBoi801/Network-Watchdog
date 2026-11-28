@@ -1,0 +1,5 @@
+watchdog.db
+__pycache__/
+*.pyc
+watchdog-env/
+oui.txt
